@@ -327,7 +327,8 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
         : exercise.equipment === 'dumbbell'
           ? 'both'
           : 'gym'
-    const origEnvironment = ov?.environment || exercise.environment || defaultEnv
+    const origEnvironment =
+      ov?.environment || exercise.environment || defaultEnv
     const origPerSide = ov?.perSide ?? exercise.perSide ?? false
 
     if (nameAr !== origNameAr) return true
@@ -357,6 +358,8 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
     nameAr,
     nameEn,
     measurementType,
+    environment,
+    perSide,
     mediaMode,
     customImageBlob,
     externalUrl,
@@ -490,37 +493,6 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
         }
       }
 
-      let imageModeValue: 'original' | 'none' | 'custom' = 'original'
-      let mediaOverrideObj: ExerciseOverride['media'] = undefined
-      let mediaPayload:
-        { dataUrl?: string; firstFrameUrl?: string } | undefined = undefined
-
-      if (mediaMode === 'none') {
-        imageModeValue = 'none'
-      } else if (mediaMode === 'custom') {
-        imageModeValue = 'custom'
-        mediaOverrideObj = {
-          kind: mediaKind,
-          blobKey: exercise.id,
-          updatedAt: Date.now(),
-        }
-        mediaPayload = {
-          dataUrl: customImageBlob,
-          firstFrameUrl:
-            mediaKind === 'upload-gif' ? customGifFirstFrame : undefined,
-        }
-      } else if (mediaMode === 'external') {
-        imageModeValue = 'custom'
-        const isGif =
-          externalUrl.toLowerCase().includes('.gif') ||
-          externalUrl.toLowerCase().includes('format=gif')
-        mediaOverrideObj = {
-          kind: isGif ? 'external-gif' : 'external-image',
-          url: externalUrl.trim(),
-          updatedAt: Date.now(),
-        }
-      }
-
       let finalVideoUrl = videoUrl.trim()
       if (videoSourceMode === 'url' && finalVideoUrl.includes('pin.it')) {
         try {
@@ -531,36 +503,148 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
         }
       }
 
+      const ov = getExerciseOverride(exercise.id) || existingOverride
+      const origNameAr = ov?.nameAr ?? exercise.nameAr ?? ''
+      const origNameEn = ov?.nameEn ?? exercise.nameEn ?? exercise.name ?? ''
+      const origMeasurementType =
+        ov?.measurementType || exercise.measurementType || 'weight'
+      const defaultEnv: ExerciseEnvironment =
+        exercise.equipment === 'bodyweight' || exercise.equipment === 'band'
+          ? 'home'
+          : exercise.equipment === 'dumbbell'
+            ? 'both'
+            : 'gym'
+      const origEnvironment =
+        ov?.environment || exercise.environment || defaultEnv
+      const origPerSide = ov?.perSide ?? exercise.perSide ?? false
+      const origBenefitAr =
+        ov?.benefitAr ?? exercise.benefitAr ?? exercise.benefit ?? ''
+      const origMechanicsAr =
+        ov?.mechanicsAr ?? exercise.mechanicsAr ?? exercise.mechanics ?? ''
+      const origSteps =
+        ov?.howToStepsAr ??
+        exercise.howToStepsAr ??
+        exercise.steps ??
+        exercise.steps_ar ??
+        []
+      const origMuscles = ov?.muscles ?? exercise.muscles ?? []
+      const origPersonalNote = ov?.personalNote ?? ''
+      const origVideoUrl = ov?.videoUrl ?? ''
+      const origImageMode = ov?.imageMode ?? 'original'
+
+      // Start from existing override so unchanged keys are preserved and defaults
+      // are never written over an exercise's real metadata.
       const overrideData: ExerciseOverride = {
+        ...(ov ? { ...ov } : {}),
         exerciseId: exercise.id,
-        nameAr: nameAr.trim() || undefined,
-        nameEn: nameEn.trim() || undefined,
-        measurementType,
-        environment,
-        perSide,
-        imageMode: imageModeValue,
-        media: mediaOverrideObj,
-        benefitAr: benefitAr.trim() || undefined,
-        mechanicsAr: mechanicsAr.trim() || undefined,
-        howToStepsAr: steps.length > 0 ? steps : undefined,
-        muscles: muscles.length > 0 ? muscles : undefined,
-        personalNote: personalNote.trim() || undefined,
-        videoUrl: finalVideoUrl || undefined,
+      }
+
+      if (nameAr !== origNameAr) {
+        overrideData.nameAr = nameAr.trim() || undefined
+      }
+      if (nameEn !== origNameEn) {
+        overrideData.nameEn = nameEn.trim() || undefined
+      }
+      if (measurementType !== origMeasurementType) {
+        overrideData.measurementType = measurementType
+      }
+      if (environment !== origEnvironment) {
+        overrideData.environment = environment
+      }
+      if (perSide !== origPerSide) {
+        overrideData.perSide = perSide
+      }
+      if (benefitAr !== origBenefitAr) {
+        overrideData.benefitAr = benefitAr.trim() || undefined
+      }
+      if (mechanicsAr !== origMechanicsAr) {
+        overrideData.mechanicsAr = mechanicsAr.trim() || undefined
+      }
+      if (JSON.stringify(steps) !== JSON.stringify(origSteps)) {
+        overrideData.howToStepsAr = steps.length > 0 ? steps : undefined
+      }
+      if (JSON.stringify(muscles) !== JSON.stringify(origMuscles)) {
+        overrideData.muscles = muscles.length > 0 ? muscles : undefined
+      }
+      if (personalNote !== origPersonalNote) {
+        overrideData.personalNote = personalNote.trim() || undefined
+      }
+      if (finalVideoUrl !== origVideoUrl) {
+        overrideData.videoUrl = finalVideoUrl || undefined
+      }
+
+      // Only touch media / imageMode if the user actually changed the media selection
+      let mediaPayload:
+        { dataUrl?: string; firstFrameUrl?: string } | undefined = undefined
+      const cachedMedia = getCustomExerciseMedia(exercise.id)
+      const origCustomBlob = cachedMedia?.dataUrl || ov?.customImageBlob || ''
+      const origExternalUrl = ov?.media?.url || ''
+      const mediaChanged =
+        (mediaMode === 'none' && origImageMode !== 'none') ||
+        (mediaMode === 'original' && origImageMode !== 'original') ||
+        (mediaMode === 'custom' &&
+          Boolean(customImageBlob) &&
+          customImageBlob !== origCustomBlob) ||
+        (mediaMode === 'external' &&
+          Boolean(externalUrl.trim()) &&
+          externalUrl.trim() !== origExternalUrl)
+
+      if (mediaChanged) {
+        if (mediaMode === 'none') {
+          overrideData.imageMode = 'none'
+          delete overrideData.media
+        } else if (mediaMode === 'custom') {
+          overrideData.imageMode = 'custom'
+          overrideData.media = {
+            kind: mediaKind,
+            blobKey: exercise.id,
+            updatedAt: Date.now(),
+          }
+          mediaPayload = {
+            dataUrl: customImageBlob,
+            firstFrameUrl:
+              mediaKind === 'upload-gif' ? customGifFirstFrame : undefined,
+          }
+        } else if (mediaMode === 'external') {
+          overrideData.imageMode = 'custom'
+          const isGif =
+            externalUrl.toLowerCase().includes('.gif') ||
+            externalUrl.toLowerCase().includes('format=gif')
+          overrideData.media = {
+            kind: isGif ? 'external-gif' : 'external-image',
+            url: externalUrl.trim(),
+            updatedAt: Date.now(),
+          }
+        } else {
+          overrideData.imageMode = 'original'
+          delete overrideData.media
+        }
+      } else if (
+        (ov?.media?.kind === 'upload-image' ||
+          ov?.media?.kind === 'upload-gif') &&
+        cachedMedia?.dataUrl
+      ) {
+        // Keep existing uploaded media blob alive when saving unrelated fields
+        mediaPayload = {
+          dataUrl: cachedMedia.dataUrl,
+          firstFrameUrl: cachedMedia.firstFrameUrl,
+        }
       }
 
       await saveExerciseOverride(overrideData, mediaPayload)
 
       onSaved?.({
         ...exercise,
-        nameAr: overrideData.nameAr || exercise.nameAr,
-        nameEn: overrideData.nameEn || exercise.nameEn,
-        measurementType,
-        environment,
-        perSide,
-        benefitAr: overrideData.benefitAr || exercise.benefitAr,
-        mechanicsAr: overrideData.mechanicsAr || exercise.mechanicsAr,
-        howToStepsAr: overrideData.howToStepsAr || exercise.howToStepsAr,
-        muscles: overrideData.muscles || exercise.muscles,
+        nameAr: overrideData.nameAr ?? exercise.nameAr,
+        nameEn: overrideData.nameEn ?? exercise.nameEn,
+        measurementType:
+          overrideData.measurementType ?? exercise.measurementType,
+        environment: overrideData.environment ?? exercise.environment,
+        perSide: overrideData.perSide ?? exercise.perSide,
+        benefitAr: overrideData.benefitAr ?? exercise.benefitAr,
+        mechanicsAr: overrideData.mechanicsAr ?? exercise.mechanicsAr,
+        howToStepsAr: overrideData.howToStepsAr ?? exercise.howToStepsAr,
+        muscles: overrideData.muscles ?? exercise.muscles,
       })
 
       if (showToast) {
@@ -1105,7 +1189,13 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
                     </div>
 
                     {/* Environment Selector: Home / Gym / Both */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                      }}
+                    >
                       <label
                         style={{
                           fontSize: 'var(--font-size-sm)',
@@ -1124,13 +1214,23 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
                             { value: 'both', label: 'منزلي وجيم' },
                           ]}
                           value={environment}
-                          onChange={(val) => setEnvironment(val as ExerciseEnvironment)}
+                          onChange={(val) =>
+                            setEnvironment(val as ExerciseEnvironment)
+                          }
                         />
                       </div>
-                      <div style={{ fontSize: '12px', color: 'var(--color-text-2)' }}>
-                        {environment === 'home' && 'يمكن أداؤه في البيت بوزن الجسم أو حبال المقاومة'}
-                        {environment === 'gym' && 'يحتاج أجهزة أو أوزان تتوفر في الجيم'}
-                        {environment === 'both' && 'مناسب للجيم والبيت مع توفر دمبلز خفيفة'}
+                      <div
+                        style={{
+                          fontSize: '12px',
+                          color: 'var(--color-text-2)',
+                        }}
+                      >
+                        {environment === 'home' &&
+                          'يمكن أداؤه في البيت بوزن الجسم أو حبال المقاومة'}
+                        {environment === 'gym' &&
+                          'يحتاج أجهزة أو أوزان تتوفر في الجيم'}
+                        {environment === 'both' &&
+                          'مناسب للجيم والبيت مع توفر دمبلز خفيفة'}
                       </div>
                     </div>
 
@@ -1151,13 +1251,28 @@ export const ExerciseEditSheet: React.FC<ExerciseEditSheetProps> = ({
                         type="checkbox"
                         checked={perSide}
                         onChange={(e) => setPerSide(e.target.checked)}
-                        style={{ width: '18px', height: '18px', accentColor: 'var(--color-accent)' }}
+                        style={{
+                          width: '18px',
+                          height: '18px',
+                          accentColor: 'var(--color-accent)',
+                        }}
                       />
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        <span style={{ fontSize: 'var(--font-size-sm)', fontWeight: 600, color: 'var(--color-text)' }}>
+                        <span
+                          style={{
+                            fontSize: 'var(--font-size-sm)',
+                            fontWeight: 600,
+                            color: 'var(--color-text)',
+                          }}
+                        >
                           تمرين لكل جهة / طرف (أحادي الجانب)
                         </span>
-                        <span style={{ fontSize: '11.5px', color: 'var(--color-text-2)' }}>
+                        <span
+                          style={{
+                            fontSize: '11.5px',
+                            color: 'var(--color-text-2)',
+                          }}
+                        >
                           مثل البلانك الجانبي، يوفر عدادين منفصلين يمين ويسار
                         </span>
                       </div>

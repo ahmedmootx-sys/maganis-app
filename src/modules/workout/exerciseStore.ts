@@ -6,8 +6,9 @@
  */
 
 import { useSyncExternalStore, useMemo } from 'react'
-import type { Exercise } from '../shared/types.ts'
+import type { Exercise, ProgramExercise } from '../shared/types.ts'
 import { getExerciseFromIndex as getRawCatalogExercise } from './exerciseIndex.ts'
+import { getExerciseById } from './exercises.ts'
 import {
   type EffectiveExercise,
   type ExerciseOverride,
@@ -67,16 +68,74 @@ function getVersionSnapshot(): number {
 }
 
 /**
+ * Resolves a base Exercise from custom exercises, catalog, legacy list,
+ * an optional program item, or an existing user override stub.
+ */
+export function resolveExerciseBase(
+  exerciseId: string,
+  programItem?: Partial<ProgramExercise> | null,
+  customExercises: Exercise[] = [],
+): Exercise | null {
+  if (!exerciseId) return null
+  const custom = customExercises.find((c) => c.id === exerciseId)
+  if (custom) return custom
+
+  const catalog = getRawCatalogExercise(exerciseId)
+  if (catalog) return catalog
+
+  const legacy = getExerciseById(exerciseId)
+  if (legacy) return legacy
+
+  if (programItem) {
+    return {
+      id: exerciseId,
+      name: programItem.nameEn || '',
+      nameEn: programItem.nameEn || '',
+      nameAr: programItem.customName || '',
+      measurementType: programItem.measurementType,
+      perSide: programItem.perSide,
+      restSeconds: programItem.restSeconds,
+      targetMusclesAr: programItem.targetMusclesAr,
+      targetSubMuscleAr: programItem.targetSubMuscleAr,
+      howToStepsAr: programItem.stepsAr,
+      steps_ar: programItem.stepsAr,
+      benefitAr: programItem.benefitAr || programItem.understandingAr,
+      imageUrl: programItem.imageUrl,
+      gifUrl: programItem.gifUrl,
+      archived: false,
+      ...(programItem.videoUrl ? { videoUrl: programItem.videoUrl } : {}),
+    } as Exercise
+  }
+
+  const ov = getExerciseOverride(exerciseId)
+  if (ov) {
+    return {
+      id: exerciseId,
+      name: ov.nameEn || '',
+      nameEn: ov.nameEn || '',
+      nameAr: ov.nameAr || '',
+      descriptionAr: '',
+      category: 'core',
+      difficulty: 'beginner',
+      equipment: 'bodyweight',
+      archived: false,
+    }
+  }
+
+  return null
+}
+
+/**
  * Pure function to get effective exercise by ID.
- * Merges raw catalog exercise or custom exercise with active user overrides.
+ * Merges raw catalog, legacy, custom exercise, or program item with active user overrides.
  */
 export function getEffectiveExercise(
   exerciseId: string,
   customExercises: Exercise[] = [],
+  programItem?: Partial<ProgramExercise> | null,
 ): EffectiveExercise | null {
   if (!exerciseId) return null
-  const custom = customExercises.find((c) => c.id === exerciseId)
-  const base = custom || getRawCatalogExercise(exerciseId)
+  const base = resolveExerciseBase(exerciseId, programItem, customExercises)
   if (!base) return null
   return selectEffectiveExercise(base)
 }
@@ -88,6 +147,7 @@ export function getEffectiveExercise(
 export function useEffectiveExercise(
   exerciseId?: string,
   customExercises: Exercise[] = [],
+  programItem?: Partial<ProgramExercise> | null,
 ): EffectiveExercise | null {
   useSyncExternalStore(
     subscribeOverrides,
@@ -97,8 +157,8 @@ export function useEffectiveExercise(
 
   return useMemo(() => {
     if (!exerciseId) return null
-    return getEffectiveExercise(exerciseId, customExercises)
-  }, [exerciseId, customExercises, snapshotVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+    return getEffectiveExercise(exerciseId, customExercises, programItem)
+  }, [exerciseId, customExercises, programItem, snapshotVersion]) // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /**

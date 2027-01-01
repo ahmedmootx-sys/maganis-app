@@ -242,6 +242,7 @@ export function resolveExerciseKey(
   isCatalog: boolean
   isCustom: boolean
   matchedName?: string
+  matchedNameEn?: string
 } {
   if (!candidateId) {
     if (nameHint) {
@@ -258,6 +259,7 @@ export function resolveExerciseKey(
           isCatalog: true,
           isCustom: false,
           matchedName: foundInCatalog.nameAr,
+          matchedNameEn: foundInCatalog.nameEn || foundInCatalog.name,
         }
       }
     }
@@ -277,6 +279,7 @@ export function resolveExerciseKey(
       isCatalog: true,
       isCustom: false,
       matchedName: catalogMatch.nameAr,
+      matchedNameEn: catalogMatch.nameEn || catalogMatch.name,
     }
   }
 
@@ -290,6 +293,7 @@ export function resolveExerciseKey(
       isCatalog: false,
       isCustom: false,
       matchedName: legacyMatch.nameAr,
+      matchedNameEn: legacyMatch.nameEn || legacyMatch.name,
     }
   }
 
@@ -309,6 +313,7 @@ export function resolveExerciseKey(
         isCatalog: true,
         isCustom: false,
         matchedName: found.nameAr,
+        matchedNameEn: found.nameEn || found.name,
       }
     }
   }
@@ -505,40 +510,71 @@ export function importProgramFromJson(
             tags,
           })
 
-          const catalogMatch = ALL_EXERCISES.find(e => e.id === effectiveId)
+          const catalogMatch = ALL_EXERCISES.find((e) => e.id === effectiveId)
 
           let executionSteps =
             item.stepsAr ||
             (typeof item.execution === 'string'
               ? [item.execution]
               : item.execution)
-          if ((!executionSteps || executionSteps.length === 0) && catalogMatch?.steps_ar && catalogMatch.steps_ar.length > 0) {
+          if (
+            (!executionSteps || executionSteps.length === 0) &&
+            catalogMatch?.steps_ar &&
+            catalogMatch.steps_ar.length > 0
+          ) {
             executionSteps = catalogMatch.steps_ar
-          } else if ((!executionSteps || executionSteps.length === 0) && catalogMatch?.howToStepsAr && catalogMatch.howToStepsAr.length > 0) {
+          } else if (
+            (!executionSteps || executionSteps.length === 0) &&
+            catalogMatch?.howToStepsAr &&
+            catalogMatch.howToStepsAr.length > 0
+          ) {
             executionSteps = catalogMatch.howToStepsAr
           }
           if (!executionSteps || executionSteps.length === 0) {
             executionSteps = [
               '1. اضبط الجهاز والوضعية الابتدائية وثبّت الجذع واستقامة الظهر.',
               '2. تحكّم في مرحلة النزول بمدى حركي كامل دون تأرجح أو اهتزاز.',
-              '3. ادفع/اسحب بقوة مع زفير مركز واعتصر العضلة المستهدفة في قمة الحركة.'
+              '3. ادفع/اسحب بقوة مع زفير مركز واعتصر العضلة المستهدفة في قمة الحركة.',
             ]
           }
 
           let targetMuscles =
             item.targetMusclesAr ||
             (item.targetMuscle ? [item.targetMuscle] : undefined)
-          if ((!targetMuscles || targetMuscles.length === 0) && catalogMatch?.targetMusclesAr && catalogMatch.targetMusclesAr.length > 0) {
+          if (
+            (!targetMuscles || targetMuscles.length === 0) &&
+            catalogMatch?.targetMusclesAr &&
+            catalogMatch.targetMusclesAr.length > 0
+          ) {
             targetMuscles = catalogMatch.targetMusclesAr
-          } else if ((!targetMuscles || targetMuscles.length === 0) && catalogMatch?.target_ar) {
+          } else if (
+            (!targetMuscles || targetMuscles.length === 0) &&
+            catalogMatch?.target_ar
+          ) {
             targetMuscles = [catalogMatch.target_ar]
-          } else if (catalogMatch?.targetMusclesAr && catalogMatch.targetMusclesAr.length > 0) {
+          } else if (
+            catalogMatch?.targetMusclesAr &&
+            catalogMatch.targetMusclesAr.length > 0
+          ) {
             // Enforce verified anatomical catalog targets over AI hallucinations
             targetMuscles = catalogMatch.targetMusclesAr
           }
+          const resolvedCustomName =
+            item.customName ||
+            item.name ||
+            resolution.matchedName ||
+            catalogMatch?.nameAr ||
+            undefined
+          const resolvedNameEn =
+            item.nameEn ||
+            resolution.matchedNameEn ||
+            catalogMatch?.nameEn ||
+            catalogMatch?.name ||
+            undefined
+
           const mediaUrl = item.imageUrl || item.image || item.gifUrl
           const targetExerciseSearch =
-            item.nameEn || item.customName || item.name || effectiveId
+            resolvedNameEn || resolvedCustomName || 'تمرين رياضي'
           const effectiveVideoUrl =
             item.videoUrl && item.videoUrl.trim() !== ''
               ? item.videoUrl.trim()
@@ -557,8 +593,8 @@ export function importProgramFromJson(
             rpe: item.rpe,
             notes: item.notesAr || item.notes,
             section: (item.section as ExerciseSection) || defaultSection,
-            customName: item.customName || item.name,
-            nameEn: item.nameEn,
+            customName: resolvedCustomName,
+            nameEn: resolvedNameEn,
             needsReview: item.needsReview || resolution.isCustom,
             imageUrl: item.imageUrl || item.image,
             gifUrl: item.gifUrl,
@@ -578,8 +614,8 @@ export function importProgramFromJson(
           // Automatically preserve full rich data in exercise overrides for 100% data fidelity
           const overrideData: ExerciseOverride = {
             exerciseId: effectiveId,
-            nameAr: item.customName || item.name,
-            nameEn: item.nameEn,
+            nameAr: resolvedCustomName,
+            nameEn: resolvedNameEn,
             measurementType: item.measurementType as MeasurementType,
             videoUrl: effectiveVideoUrl,
             benefitAr: item.understandingAr || item.benefitAr,
