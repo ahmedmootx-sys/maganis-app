@@ -152,8 +152,8 @@ describe('Part D: Exercise Page Layout', () => {
 
     // Check Copy button exists
     expect(
-      within(container).getByTestId('copy-exercise-name-btn'),
-    ).toBeDefined()
+      within(container).getAllByTestId('copy-exercise-name-btn').length,
+    ).toBeGreaterThanOrEqual(1)
 
     // Check Search platform links
     const googleLink = screen.getByRole('link', {
@@ -174,7 +174,7 @@ describe('Part D: Exercise Page Layout', () => {
 
     // Check prescription & notes
     expect(screen.getByText('3 مجموعات')).toBeDefined()
-    expect(screen.getByText('8 - 12 تكرار')).toBeDefined()
+    expect(screen.getByText('8 - 12 تكرارًا')).toBeDefined()
     expect(screen.getByText('90 ثانية')).toBeDefined()
     expect(screen.getByText('سحب بطيء مع اعتصار لوحي الكتف')).toBeDefined()
   })
@@ -228,7 +228,7 @@ describe('Part D: Exercise Page Layout', () => {
     ).toBeDefined()
     expect(within(container).getByText('Floor Dumbbell Flyes')).toBeDefined()
     expect(within(container).getByText('4 مجموعات')).toBeDefined()
-    expect(within(container).getByText('12 تكرار')).toBeDefined()
+    expect(within(container).getByText('12 تكرارًا')).toBeDefined()
     expect(within(container).getByText('60 ثانية')).toBeDefined()
     expect(within(container).getByText('الصدر الداخلي')).toBeDefined()
     expect(

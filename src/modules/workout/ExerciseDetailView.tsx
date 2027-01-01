@@ -7,7 +7,13 @@ import type {
 } from '../shared/types.ts'
 import type { UserProfile } from '../onboarding/types.ts'
 import { getCatalogReplacements, EXERCISES } from './exercises.ts'
-import { getEffectiveExercise, useEffectiveExercise } from './exerciseStore.ts'
+import { getExerciseFromIndex as getRawCatalogExercise } from './exerciseIndex.ts'
+import {
+  getEffectiveExercise,
+  useEffectiveExercise,
+  resolveExerciseBase,
+} from './exerciseStore.ts'
+import { plural } from '../../utils/plural.ts'
 import { ExerciseMarks } from '../../components/ExerciseMarks.tsx'
 import { AnatomyMuscleMap } from './AnatomyMuscleMap.tsx'
 import { ExerciseMediaCard } from '../../components/ExerciseMediaCard.tsx'
@@ -164,8 +170,13 @@ export function ExerciseDetailView({
 
   // Find exercise in unified library or use passed object
   const hookedEffective = useEffectiveExercise(exerciseId)
+  const rawCatalog = getRawCatalogExercise(exerciseId)
+  const legacyOrCatalogBase = useMemo(
+    () => resolveExerciseBase(exerciseId),
+    [exerciseId],
+  )
   const isRealCatalog = Boolean(
-    hookedEffective ||
+    rawCatalog ||
     (passedExercise &&
       (passedExercise.steps_ar ||
         (passedExercise as { stepsAr?: string[] }).stepsAr ||
@@ -176,7 +187,10 @@ export function ExerciseDetailView({
           passedExercise.descriptionAr !== 'تمرين مضاف عبر الذكاء الاصطناعي'))),
   )
   const exercise = isRealCatalog
-    ? hookedEffective || selectEffectiveExercise(passedExercise as Exercise)
+    ? hookedEffective ||
+      (rawCatalog
+        ? selectEffectiveExercise(rawCatalog)
+        : selectEffectiveExercise(passedExercise as Exercise))
     : null
 
   const [refreshKey, setRefreshKey] = useState(0)
@@ -586,30 +600,87 @@ export function ExerciseDetailView({
 
   const aiExercise = useMemo(() => {
     const item = programExerciseInfo?.item
+    const legacy = legacyOrCatalogBase
     const rawPassed = passedExercise as
       | (Partial<Exercise> & {
-        customName?: string
-        notes?: string
-        repsMin?: number
-        repsMax?: number
-        sets?: number
-        reps?: number
-        restSeconds?: number
-        targetSubMuscleAr?: string
-      })
+          customName?: string
+          notes?: string
+          repsMin?: number
+          repsMax?: number
+          sets?: number
+          reps?: number
+          restSeconds?: number
+          targetSubMuscleAr?: string
+          unit?: string
+        })
       | undefined
 
-    let nameAr =
-      item?.customName || rawPassed?.nameAr || rawPassed?.customName || ''
+    // Build a base Exercise from legacy -> program item -> passed exercise
+    // and apply any active user override via selectEffectiveExercise.
+    const baseNameAr =
+      item?.customName ||
+      rawPassed?.nameAr ||
+      rawPassed?.customName ||
+      legacy?.nameAr ||
+      ''
+    const baseNameEn =
+      item?.nameEn ||
+      rawPassed?.nameEn ||
+      rawPassed?.name ||
+      legacy?.nameEn ||
+      legacy?.name ||
+      ''
 
-    const nameEn = item?.nameEn || rawPassed?.name || rawPassed?.nameEn || ''
+    const cleanedBase = cleanExerciseNames({
+      nameAr: baseNameAr,
+      nameEn: baseNameEn,
+      name: baseNameEn,
+    })
+
+    const baseForOverride: Exercise = {
+      ...(legacy || {}),
+      id: exerciseId,
+      name: cleanedBase.nameEn,
+      nameEn: cleanedBase.nameEn,
+      nameAr: cleanedBase.nameAr,
+      measurementType:
+        item?.measurementType ||
+        rawPassed?.measurementType ||
+        legacy?.measurementType,
+      perSide: item?.perSide ?? rawPassed?.perSide ?? legacy?.perSide,
+      environment: rawPassed?.environment ?? legacy?.environment,
+      equipment: rawPassed?.equipment ?? legacy?.equipment,
+      benefitAr:
+        item?.benefitAr ||
+        item?.understandingAr ||
+        rawPassed?.benefitAr ||
+        legacy?.benefitAr,
+      mechanicsAr: rawPassed?.mechanicsAr || legacy?.mechanicsAr,
+      howToStepsAr:
+        item?.stepsAr ||
+        rawPassed?.howToStepsAr ||
+        rawPassed?.steps_ar ||
+        legacy?.howToStepsAr ||
+        legacy?.steps_ar,
+      muscles: rawPassed?.muscles || legacy?.muscles,
+      imageUrl: item?.imageUrl || rawPassed?.imageUrl || legacy?.imageUrl,
+      gifUrl: item?.gifUrl || rawPassed?.gifUrl || legacy?.gifUrl,
+      videoUrl:
+        item?.videoUrl ||
+        (rawPassed as { videoUrl?: string } | undefined)?.videoUrl ||
+        (legacy as { videoUrl?: string } | undefined)?.videoUrl,
+    } as Exercise
+
+    const effective = selectEffectiveExercise(baseForOverride)
+    const cleanedEffective = cleanExerciseNames(effective)
+
+    let nameAr = cleanedEffective.nameAr
+    const nameEn = cleanedEffective.nameEn
 
     if (!nameAr && !nameEn) {
-      if (exerciseId.startsWith('custom-')) {
-        nameAr = 'تمرين مضاف عبر الذكاء الاصطناعي'
-      } else {
-        nameAr = exerciseId.replace(/[-_]/g, ' ')
-      }
+      nameAr = 'تمرين بدون اسم'
+    } else if (!nameAr) {
+      nameAr = nameEn
     }
 
     const sets = item?.sets ?? rawPassed?.sets
@@ -623,12 +694,19 @@ export function ExerciseDetailView({
     } else if (typeof rawPassed?.target_ar === 'string') {
       targetMuscle = rawPassed.target_ar
     } else if (
+      Array.isArray(legacy?.targetMusclesAr) &&
+      legacy.targetMusclesAr[0]
+    ) {
+      targetMuscle = legacy.targetMusclesAr[0]
+    } else if (typeof legacy?.target_ar === 'string') {
+      targetMuscle = legacy.target_ar
+    } else if (
       typeof (rawPassed as Record<string, unknown> | undefined)?.target ===
       'string'
     ) {
       targetMuscle = (rawPassed as Record<string, unknown>).target as string
-    } else if (rawPassed?.muscles?.[0]?.id) {
-      targetMuscle = rawPassed.muscles[0].id
+    } else if (effective.muscles?.[0]?.id) {
+      targetMuscle = effective.muscles[0].id
     }
 
     const notes =
@@ -639,6 +717,7 @@ export function ExerciseDetailView({
         string | undefined)
 
     return {
+      effective,
       nameAr,
       nameEn,
       sets,
@@ -648,17 +727,36 @@ export function ExerciseDetailView({
       restSeconds,
       targetMuscle,
       notes,
+      personalNote: effective.personalNote,
+      videoUrl: effective.videoUrl,
+      benefitAr: effective.benefitAr,
+      mechanicsAr: effective.mechanicsAr,
+      howToStepsAr: effective.howToStepsAr,
+      muscles: effective.muscles,
       dayName: programExerciseInfo?.dayName,
+      unit: item?.unit || (rawPassed as { unit?: string } | undefined)?.unit,
     }
-  }, [programExerciseInfo, passedExercise, exerciseId])
+    // hookedEffective subscribes us to override and IndexedDB media updates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    programExerciseInfo,
+    passedExercise,
+    exerciseId,
+    legacyOrCatalogBase,
+    hookedEffective,
+    refreshKey,
+  ])
 
   if (!exercise) {
     const cleanAr = aiExercise.nameAr.trim()
     const cleanEn = aiExercise.nameEn.trim()
     const effectiveSearchName =
       cleanEn ||
-      (cleanAr !== 'تمرين مضاف عبر الذكاء الاصطناعي' ? cleanAr : '') ||
-      (exerciseId.startsWith('custom-') ? '' : exerciseId.replace(/[-_]/g, ' '))
+      (cleanAr &&
+      cleanAr !== 'تمرين بدون اسم' &&
+      cleanAr !== 'تمرين مضاف عبر الذكاء الاصطناعي'
+        ? cleanAr
+        : '')
     const searchTarget = effectiveSearchName || 'تمرين رياضي'
     const googleQuery = encodeURIComponent(
       searchTarget + ' exercise form technique',
@@ -670,303 +768,374 @@ export function ExerciseDetailView({
       searchTarget + ' workout exercise',
     )
 
+    const formatRepsText = () => {
+      if (aiExercise.repsMin && aiExercise.repsMax) {
+        const unitLabel = plural(aiExercise.repsMax, 'تكرار').replace(
+          /^\d+\s*/,
+          '',
+        )
+        return `${aiExercise.repsMin} - ${aiExercise.repsMax} ${unitLabel}`
+      }
+      if (typeof aiExercise.reps === 'number') {
+        return plural(aiExercise.reps, 'تكرار')
+      }
+      return ''
+    }
+
     return (
       <div
         className="exercise-detail-page screen-container"
+        key={refreshKey}
         dir="rtl"
-        style={{
-          padding: '16px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '16px',
-        }}
       >
-        {/* Header / Top bar */}
         <div
+          className="screen-content exercise-detail-container"
           style={{
+            padding: '16px',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
+            flexDirection: 'column',
+            gap: '16px',
+            maxWidth: '640px',
+            margin: '0 auto',
+            width: '100%',
+            boxSizing: 'border-box',
+            paddingBottom:
+              'calc(var(--nav-height, 64px) + var(--safe-area-bottom, 16px) + 32px)',
           }}
         >
-          {onBack && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onBack}
+          {/* Header / Top bar */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            {onBack && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onBack}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  minHeight: '38px',
+                  height: 'auto',
+                  padding: '6px 12px',
+                }}
+              >
+                <Icon name="arrow-right" size={16} />
+                <span>رجوع</span>
+              </Button>
+            )}
+            <div
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
-                minHeight: '38px',
-                height: 'auto',
-                padding: '6px 12px',
+                padding: '4px 10px',
+                borderRadius: '999px',
+                backgroundColor: 'var(--color-surface-2)',
+                border: '1px solid var(--color-divider)',
+                fontSize: '12px',
+                fontWeight: 600,
+                color: 'var(--color-primary, #2563eb)',
               }}
             >
-              <Icon name="arrow-right" size={16} />
-              <span>رجوع</span>
-            </Button>
-          )}
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '4px 10px',
-              borderRadius: '999px',
-              backgroundColor: 'var(--color-surface-2)',
-              border: '1px solid var(--color-divider)',
-              fontSize: '12px',
-              fontWeight: 600,
-              color: 'var(--color-primary, #2563eb)',
-            }}
-          >
-            <Icon name="sparkles" size={14} />
-            <span>تمرين مضاف عبر الذكاء الاصطناعي / مخصص</span>
-          </div>
-        </div>
-
-        {/* Title Card */}
-        <Card padding="md">
-          <div
-            style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
-          >
-            <div>
-              <h1
-                style={{
-                  margin: '0 0 4px 0',
-                  fontSize: '1.25rem',
-                  fontWeight: 700,
-                  color: 'var(--color-text)',
-                  lineHeight: 1.4,
-                }}
-              >
-                {cleanAr || cleanEn || 'تمرين تدريبي'}
-              </h1>
-              {cleanEn && cleanEn !== cleanAr && (
-                <div
-                  style={{
-                    fontSize: '0.85rem',
-                    color: 'var(--color-text-2)',
-                    direction: 'ltr',
-                    textAlign: 'right',
-                  }}
-                >
-                  <bdi dir="ltr">{cleanEn}</bdi>
-                </div>
-              )}
-            </div>
-
-            {/* Actions: Copy and Edit */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <CopyExerciseNameButton
-                nameAr={cleanAr}
-                nameEn={cleanEn}
-                onToast={(msg) => setToastMsg(msg)}
-              />
-              <button
-                type="button"
-                data-testid="edit-exercise-btn"
-                onClick={() => {
-                  setEditFocus(null)
-                  setShowEditSheet(true)
-                }}
-                style={{
-                  minHeight: 'var(--touch-target-min)',
-                  padding: 'var(--space-2) var(--space-3)',
-                  borderRadius: 'var(--radius-control)',
-                  border: '1px solid var(--color-divider)',
-                  backgroundColor: 'var(--color-surface)',
-                  color: 'var(--color-text)',
-                  fontSize: 'var(--font-size-sm)',
-                  fontWeight: 'var(--font-weight-semibold)',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <Icon name="pencil" size={15} />
-                <span>تعديل التمرين</span>
-              </button>
+              <Icon name="sparkles" size={14} />
+              <span>تمرين مضاف عبر الذكاء الاصطناعي / مخصص</span>
             </div>
           </div>
-        </Card>
 
-        {/* Quick Search Section */}
-        <Card padding="md">
-          <div
-            style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Icon name="search" size={18} />
-              <div
-                style={{
-                  fontSize: '0.95rem',
-                  fontWeight: 700,
-                  color: 'var(--color-text)',
-                }}
-              >
-                البحث عن التمرين ومعرفة طريقة الأداء
-              </div>
-            </div>
-            <div
-              style={{
-                fontSize: '0.82rem',
-                color: 'var(--color-text-2)',
-                lineHeight: 1.5,
-              }}
-            >
-              اضغط على أي منصة للبحث المباشر عن صور التمرين، فيديوهات الشرح،
-              والعضلات المستهدفة:
-            </div>
-
-            <div
-              style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
-            >
-              <a
-                href={`https://www.google.com/search?q=${googleQuery}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.preventDefault()
-                  void openExternalUrl(`https://www.google.com/search?q=${googleQuery}`)
-                }}
-                className="btn btn--secondary"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  borderRadius: 'var(--radius-control)',
-                  textDecoration: 'none',
-                  minHeight: '44px',
-                  color: 'var(--color-text)',
-                  backgroundColor: 'var(--color-surface)',
-                  border: '1px solid var(--color-divider)',
-                }}
-              >
-                <div
-                  style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                >
-                  <Icon name="search" size={16} />
-                  <span>بحث Google (شرح، صور، عضلات)</span>
-                </div>
-                <Icon name="external-link" size={14} />
-              </a>
-
-              <a
-                href={`https://www.youtube.com/results?search_query=${youtubeQuery}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.preventDefault()
-                  void openExternalUrl(`https://www.youtube.com/results?search_query=${youtubeQuery}`)
-                }}
-                className="btn btn--secondary"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  borderRadius: 'var(--radius-control)',
-                  textDecoration: 'none',
-                  minHeight: '44px',
-                  color: 'var(--color-text)',
-                  backgroundColor: 'var(--color-surface)',
-                  border: '1px solid var(--color-divider)',
-                }}
-              >
-                <div
-                  style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                >
-                  <Icon name="play" size={16} />
-                  <span>فيديوهات YouTube (طريقة الأداء بالتفصيل)</span>
-                </div>
-                <Icon name="external-link" size={14} />
-              </a>
-
-              <a
-                href={`https://www.pinterest.com/search/pins/?q=${pinterestQuery}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.preventDefault()
-                  void openExternalUrl(`https://www.pinterest.com/search/pins/?q=${pinterestQuery}`)
-                }}
-                className="btn btn--secondary"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  borderRadius: 'var(--radius-control)',
-                  textDecoration: 'none',
-                  minHeight: '44px',
-                  color: 'var(--color-text)',
-                  backgroundColor: 'var(--color-surface)',
-                  border: '1px solid var(--color-divider)',
-                }}
-              >
-                <div
-                  style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                >
-                  <Icon name="external-link" size={16} />
-                  <span>بحث Pinterest (تمارين ومقاطع سريعة)</span>
-                </div>
-                <Icon name="external-link" size={14} />
-              </a>
-            </div>
-          </div>
-        </Card>
-
-        {/* Prescription Details (if available) */}
-        {(aiExercise.sets || aiExercise.reps || aiExercise.targetMuscle) && (
+          {/* Title Card */}
           <Card padding="md">
             <div
-              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
             >
+              <div>
+                <h1
+                  style={{
+                    margin: '0 0 4px 0',
+                    fontSize: '1.25rem',
+                    fontWeight: 700,
+                    color: 'var(--color-text)',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {cleanAr || cleanEn || 'تمرين بدون اسم'}
+                </h1>
+                {cleanEn && cleanEn !== cleanAr && (
+                  <div
+                    style={{
+                      fontSize: '0.85rem',
+                      color: 'var(--color-text-2)',
+                      direction: 'ltr',
+                      textAlign: 'right',
+                    }}
+                  >
+                    <bdi dir="ltr">{cleanEn}</bdi>
+                  </div>
+                )}
+              </div>
+
+              {/* Actions: Copy and Edit */}
               <div
                 style={{
-                  fontSize: '0.9rem',
-                  fontWeight: 700,
-                  color: 'var(--color-text)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  flexWrap: 'wrap',
                 }}
               >
-                تفاصيل التمرين المقررة في جدولك
+                <CopyExerciseNameButton
+                  nameAr={cleanAr}
+                  nameEn={cleanEn}
+                  onToast={(msg) => setToastMsg(msg)}
+                />
+                <button
+                  type="button"
+                  data-testid="edit-exercise-btn"
+                  onClick={() => {
+                    setEditFocus(null)
+                    setShowEditSheet(true)
+                  }}
+                  style={{
+                    minHeight: 'var(--touch-target-min)',
+                    padding: 'var(--space-2) var(--space-3)',
+                    borderRadius: 'var(--radius-control)',
+                    border: '1px solid var(--color-divider)',
+                    backgroundColor: 'var(--color-surface)',
+                    color: 'var(--color-text)',
+                    fontSize: 'var(--font-size-sm)',
+                    fontWeight: 'var(--font-weight-semibold)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Icon name="pencil" size={15} />
+                  <span>تعديل التمرين</span>
+                </button>
+              </div>
+            </div>
+          </Card>
+
+          {/* Media Card (uploaded / external image or placeholder) */}
+          <ExerciseMediaCard
+            exercise={aiExercise.effective}
+            showPlaceholderIfEmpty
+            onToast={(msg) => setToastMsg(msg)}
+            onAddImage={() => {
+              setEditFocus('image')
+              setShowEditSheet(true)
+            }}
+            onAddVideo={() => {
+              setEditFocus('video')
+              setShowEditSheet(true)
+            }}
+          />
+
+          {/* Quick Search Section */}
+          <Card padding="md">
+            <div
+              style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+            >
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+              >
+                <Icon name="search" size={18} />
+                <div
+                  style={{
+                    fontSize: '0.95rem',
+                    fontWeight: 700,
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  البحث عن التمرين ومعرفة طريقة الأداء
+                </div>
               </div>
               <div
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(2, 1fr)',
-                  gap: '8px',
+                  fontSize: '0.82rem',
+                  color: 'var(--color-text-2)',
+                  lineHeight: 1.5,
                 }}
               >
-                {aiExercise.sets && (
+                اضغط على أي منصة للبحث المباشر عن صور التمرين، فيديوهات الشرح،
+                والعضلات المستهدفة:
+              </div>
+
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+              >
+                <a
+                  href={`https://www.google.com/search?q=${googleQuery}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void openExternalUrl(
+                      `https://www.google.com/search?q=${googleQuery}`,
+                    )
+                  }}
+                  className="btn btn--secondary"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-control)',
+                    textDecoration: 'none',
+                    minHeight: '44px',
+                    color: 'var(--color-text)',
+                    backgroundColor: 'var(--color-surface)',
+                    border: '1px solid var(--color-divider)',
+                  }}
+                >
                   <div
                     style={{
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-control)',
-                      backgroundColor: 'var(--color-surface-2)',
-                      fontSize: '0.82rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
                     }}
                   >
-                    <div
-                      style={{
-                        color: 'var(--color-text-2)',
-                        marginBottom: '2px',
-                      }}
-                    >
-                      المجموعات
-                    </div>
-                    <div style={{ fontWeight: 700 }}>
-                      {aiExercise.sets} مجموعات
-                    </div>
+                    <Icon name="search" size={16} />
+                    <span>بحث Google (شرح، صور، عضلات)</span>
                   </div>
-                )}
-                {(aiExercise.reps ||
-                  (aiExercise.repsMin && aiExercise.repsMax)) && (
+                  <Icon name="external-link" size={14} />
+                </a>
+
+                <a
+                  href={`https://www.youtube.com/results?search_query=${youtubeQuery}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void openExternalUrl(
+                      `https://www.youtube.com/results?search_query=${youtubeQuery}`,
+                    )
+                  }}
+                  className="btn btn--secondary"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-control)',
+                    textDecoration: 'none',
+                    minHeight: '44px',
+                    color: 'var(--color-text)',
+                    backgroundColor: 'var(--color-surface)',
+                    border: '1px solid var(--color-divider)',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                    }}
+                  >
+                    <Icon name="play" size={16} />
+                    <span>فيديوهات YouTube (طريقة الأداء بالتفصيل)</span>
+                  </div>
+                  <Icon name="external-link" size={14} />
+                </a>
+
+                <a
+                  href={`https://www.pinterest.com/search/pins/?q=${pinterestQuery}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void openExternalUrl(
+                      `https://www.pinterest.com/search/pins/?q=${pinterestQuery}`,
+                    )
+                  }}
+                  className="btn btn--secondary"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-control)',
+                    textDecoration: 'none',
+                    minHeight: '44px',
+                    color: 'var(--color-text)',
+                    backgroundColor: 'var(--color-surface)',
+                    border: '1px solid var(--color-divider)',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                    }}
+                  >
+                    <Icon name="external-link" size={16} />
+                    <span>بحث Pinterest (تمارين ومقاطع سريعة)</span>
+                  </div>
+                  <Icon name="external-link" size={14} />
+                </a>
+              </div>
+            </div>
+          </Card>
+
+          {/* Prescription Details (if available) */}
+          {(aiExercise.sets || aiExercise.reps || aiExercise.targetMuscle) && (
+            <Card padding="md">
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '0.9rem',
+                    fontWeight: 700,
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  تفاصيل التمرين المقررة في جدولك
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, 1fr)',
+                    gap: '8px',
+                  }}
+                >
+                  {typeof aiExercise.sets === 'number' &&
+                    aiExercise.sets > 0 && (
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 'var(--radius-control)',
+                          backgroundColor: 'var(--color-surface-2)',
+                          fontSize: '0.82rem',
+                        }}
+                      >
+                        <div
+                          style={{
+                            color: 'var(--color-text-2)',
+                            marginBottom: '2px',
+                          }}
+                        >
+                          المجموعات
+                        </div>
+                        <div style={{ fontWeight: 700 }}>
+                          {plural(aiExercise.sets, 'set')}
+                        </div>
+                      </div>
+                    )}
+                  {(aiExercise.reps ||
+                    (aiExercise.repsMin && aiExercise.repsMax)) && (
                     <div
                       style={{
                         padding: '8px 10px',
@@ -983,108 +1152,207 @@ export function ExerciseDetailView({
                       >
                         التكرارات
                       </div>
+                      <div style={{ fontWeight: 700 }}>{formatRepsText()}</div>
+                    </div>
+                  )}
+                  {aiExercise.restSeconds && (
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 'var(--radius-control)',
+                        backgroundColor: 'var(--color-surface-2)',
+                        fontSize: '0.82rem',
+                      }}
+                    >
+                      <div
+                        style={{
+                          color: 'var(--color-text-2)',
+                          marginBottom: '2px',
+                        }}
+                      >
+                        فترة الراحة
+                      </div>
                       <div style={{ fontWeight: 700 }}>
-                        {aiExercise.repsMin && aiExercise.repsMax
-                          ? `${aiExercise.repsMin} - ${aiExercise.repsMax} تكرار`
-                          : `${aiExercise.reps} تكرار`}
+                        {aiExercise.restSeconds} ثانية
                       </div>
                     </div>
                   )}
-                {aiExercise.restSeconds && (
-                  <div
-                    style={{
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-control)',
-                      backgroundColor: 'var(--color-surface-2)',
-                      fontSize: '0.82rem',
-                    }}
-                  >
+                  {aiExercise.targetMuscle && (
                     <div
                       style={{
-                        color: 'var(--color-text-2)',
-                        marginBottom: '2px',
+                        padding: '8px 10px',
+                        borderRadius: 'var(--radius-control)',
+                        backgroundColor: 'var(--color-surface-2)',
+                        fontSize: '0.82rem',
                       }}
                     >
-                      فترة الراحة
+                      <div
+                        style={{
+                          color: 'var(--color-text-2)',
+                          marginBottom: '2px',
+                        }}
+                      >
+                        العضلة المستهدفة
+                      </div>
+                      <div style={{ fontWeight: 700 }}>
+                        {aiExercise.targetMuscle}
+                      </div>
                     </div>
-                    <div style={{ fontWeight: 700 }}>
-                      {aiExercise.restSeconds} ثانية
+                  )}
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {/* Edited Instructions / Benefit / Personal Note (when present) */}
+          {(aiExercise.benefitAr ||
+            aiExercise.mechanicsAr ||
+            (aiExercise.howToStepsAr &&
+              aiExercise.howToStepsAr.length > 0)) && (
+            <Card padding="md">
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                {aiExercise.benefitAr && (
+                  <div style={{ fontSize: '0.85rem', lineHeight: 1.6 }}>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        marginBottom: '4px',
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      الفائدة
+                    </div>
+                    <div style={{ color: 'var(--color-text-2)' }}>
+                      {aiExercise.benefitAr}
                     </div>
                   </div>
                 )}
-                {aiExercise.targetMuscle && (
-                  <div
-                    style={{
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-control)',
-                      backgroundColor: 'var(--color-surface-2)',
-                      fontSize: '0.82rem',
-                    }}
-                  >
+                {aiExercise.mechanicsAr && (
+                  <div style={{ fontSize: '0.85rem', lineHeight: 1.6 }}>
                     <div
                       style={{
-                        color: 'var(--color-text-2)',
-                        marginBottom: '2px',
+                        fontWeight: 700,
+                        marginBottom: '4px',
+                        color: 'var(--color-text)',
                       }}
                     >
-                      العضلة المستهدفة
+                      آلية الحركة
                     </div>
-                    <div style={{ fontWeight: 700 }}>
-                      {aiExercise.targetMuscle}
+                    <div style={{ color: 'var(--color-text-2)' }}>
+                      {aiExercise.mechanicsAr}
                     </div>
                   </div>
                 )}
+                {aiExercise.howToStepsAr &&
+                  aiExercise.howToStepsAr.length > 0 && (
+                    <div style={{ fontSize: '0.85rem', lineHeight: 1.6 }}>
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          marginBottom: '4px',
+                          color: 'var(--color-text)',
+                        }}
+                      >
+                        خطوات الأداء
+                      </div>
+                      <ol style={{ margin: 0, paddingRight: '18px' }}>
+                        {aiExercise.howToStepsAr.map((step, i) => (
+                          <li key={i} style={{ marginBottom: '4px' }}>
+                            {step}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
               </div>
-            </div>
-          </Card>
-        )}
+            </Card>
+          )}
 
-        {/* Coach notes (if available) */}
-        {aiExercise.notes && (
-          <Card padding="md">
-            <div
-              style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
-            >
+          {/* Personal note (if saved in override) */}
+          {aiExercise.personalNote && (
+            <Card padding="md">
               <div
                 style={{
-                  fontSize: '0.9rem',
-                  fontWeight: 700,
-                  color: 'var(--color-text)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
                 }}
               >
-                توجيهات المدرب الذكي وملاحظات الأداء:
+                <div
+                  style={{
+                    fontSize: '0.9rem',
+                    fontWeight: 700,
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  ملاحظتك الشخصية
+                </div>
+                <div
+                  style={{
+                    fontSize: '0.85rem',
+                    lineHeight: 1.6,
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  {aiExercise.personalNote}
+                </div>
               </div>
-              <div
-                style={{
-                  fontSize: '0.85rem',
-                  lineHeight: 1.6,
-                  color: 'var(--color-text)',
-                  backgroundColor: 'var(--color-surface-2)',
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-control)',
-                }}
-              >
-                {aiExercise.notes}
-              </div>
-            </div>
-          </Card>
-        )}
+            </Card>
+          )}
 
-        {/* Informative Note */}
-        <div
-          style={{
-            fontSize: '0.8rem',
-            color: 'var(--color-text-2)',
-            lineHeight: 1.5,
-            padding: '10px 12px',
-            borderRadius: 'var(--radius-control)',
-            backgroundColor: 'var(--color-surface)',
-            border: '1px solid var(--color-divider)',
-          }}
-        >
-          هذا التمرين مضاف عبر الذكاء الاصطناعي أو مخصص لجدولك وغير مسجل في
-          مكتبة التمارين الافتراضية. يمكنك دائماً البحث عن تفاصيله بالروابط
-          المباشرة أعلاه أو استبداله بأي تمرين آخر من الجدول.
+          {/* Coach notes (if available) */}
+          {aiExercise.notes && (
+            <Card padding="md">
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+              >
+                <div
+                  style={{
+                    fontSize: '0.9rem',
+                    fontWeight: 700,
+                    color: 'var(--color-text)',
+                  }}
+                >
+                  توجيهات المدرب الذكي وملاحظات الأداء:
+                </div>
+                <div
+                  style={{
+                    fontSize: '0.85rem',
+                    lineHeight: 1.6,
+                    color: 'var(--color-text)',
+                    backgroundColor: 'var(--color-surface-2)',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-control)',
+                  }}
+                >
+                  {aiExercise.notes}
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {/* Informative Note */}
+          <div
+            style={{
+              fontSize: '0.8rem',
+              color: 'var(--color-text-2)',
+              lineHeight: 1.5,
+              padding: '10px 12px',
+              borderRadius: 'var(--radius-control)',
+              backgroundColor: 'var(--color-surface)',
+              border: '1px solid var(--color-divider)',
+            }}
+          >
+            هذا التمرين مضاف عبر الذكاء الاصطناعي أو مخصص لجدولك وغير مسجل في
+            مكتبة التمارين الافتراضية. يمكنك دائماً البحث عن تفاصيله بالروابط
+            المباشرة أعلاه أو استبداله بأي تمرين آخر من الجدول.
+          </div>
         </div>
 
         {toastMsg && (
@@ -1099,13 +1367,7 @@ export function ExerciseDetailView({
               setEditFocus(null)
             }}
             focusField={editFocus}
-            exercise={
-              (passedExercise as Exercise) || {
-                id: exerciseId,
-                nameAr: cleanAr,
-                nameEn: cleanEn,
-              }
-            }
+            exercise={aiExercise.effective}
             onSaved={() => setRefreshKey((k) => k + 1)}
             onResetOriginal={() => setRefreshKey((k) => k + 1)}
           />
@@ -1487,7 +1749,9 @@ export function ExerciseDetailView({
           className="exercise-detail-tabs-header"
           style={{
             position: 'sticky',
-            top: isModal ? '0px' : 'calc(var(--top-bar-height) + var(--safe-area-top))',
+            top: isModal
+              ? '0px'
+              : 'calc(var(--top-bar-height) + var(--safe-area-top))',
             zIndex: 20,
             background: 'var(--color-surface, var(--card-bg, #1e222b))',
             paddingBlock: '6px',
@@ -1647,128 +1911,128 @@ export function ExerciseDetailView({
                 {/* ليه التمرين ده؟ */}
                 {(!isBoilerplateOrEmpty(exercise.benefitAr) ||
                   !isBoilerplateOrEmpty(exercise.benefit)) && (
-                    <Card padding="md">
-                      <h3
-                        style={{
-                          fontSize: '15px',
-                          fontWeight: 700,
-                          margin: '0 0 8px 0',
-                          color: 'var(--color-text)',
-                        }}
-                      >
-                        ليه التمرين ده؟
-                      </h3>
-                      <Claim
-                        id={`ex_benefit.${exercise.id || exercise.key}`}
-                        status={
-                          (exercise.content_status as ClaimStatus) ||
-                          'coach_authored'
-                        }
-                        as="p"
-                        style={{
-                          margin: 0,
-                          fontSize: '14px',
-                          lineHeight: 1.6,
-                          color: 'var(--color-text)',
-                        }}
-                      >
-                        {exercise.benefitAr || exercise.benefit}
-                      </Claim>
-                    </Card>
-                  )}
+                  <Card padding="md">
+                    <h3
+                      style={{
+                        fontSize: '15px',
+                        fontWeight: 700,
+                        margin: '0 0 8px 0',
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      ليه التمرين ده؟
+                    </h3>
+                    <Claim
+                      id={`ex_benefit.${exercise.id || exercise.key}`}
+                      status={
+                        (exercise.content_status as ClaimStatus) ||
+                        'coach_authored'
+                      }
+                      as="p"
+                      style={{
+                        margin: 0,
+                        fontSize: '14px',
+                        lineHeight: 1.6,
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      {exercise.benefitAr || exercise.benefit}
+                    </Claim>
+                  </Card>
+                )}
 
                 {/* إزاي بيشتغل */}
                 {(!isBoilerplateOrEmpty(exercise.mechanicsAr) ||
                   !isBoilerplateOrEmpty(exercise.mechanics) ||
                   !isBoilerplateOrEmpty(exercise.descriptionAr)) && (
-                    <Card padding="md">
-                      <h3
-                        style={{
-                          fontSize: '15px',
-                          fontWeight: 700,
-                          margin: '0 0 8px 0',
-                          color: 'var(--color-text)',
-                        }}
-                      >
-                        إزاي بيشتغل
-                      </h3>
-                      <Claim
-                        id={`ex_mechanics.${exercise.id || exercise.key}`}
-                        status={
-                          (exercise.content_status as ClaimStatus) ||
-                          'coach_authored'
-                        }
-                        as="p"
-                        style={{
-                          margin: 0,
-                          fontSize: '14px',
-                          lineHeight: 1.6,
-                          color: 'var(--color-text)',
-                        }}
-                      >
-                        {exercise.mechanicsAr ||
-                          exercise.mechanics ||
-                          exercise.descriptionAr}
-                      </Claim>
-                    </Card>
-                  )}
+                  <Card padding="md">
+                    <h3
+                      style={{
+                        fontSize: '15px',
+                        fontWeight: 700,
+                        margin: '0 0 8px 0',
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      إزاي بيشتغل
+                    </h3>
+                    <Claim
+                      id={`ex_mechanics.${exercise.id || exercise.key}`}
+                      status={
+                        (exercise.content_status as ClaimStatus) ||
+                        'coach_authored'
+                      }
+                      as="p"
+                      style={{
+                        margin: 0,
+                        fontSize: '14px',
+                        lineHeight: 1.6,
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      {exercise.mechanicsAr ||
+                        exercise.mechanics ||
+                        exercise.descriptionAr}
+                    </Claim>
+                  </Card>
+                )}
 
                 {/* بيستهدف إيه */}
                 {(exercise.target ||
                   (exercise.targetMusclesAr &&
                     exercise.targetMusclesAr.length > 0)) && (
-                    <Card padding="md">
-                      <h3
+                  <Card padding="md">
+                    <h3
+                      style={{
+                        fontSize: '15px',
+                        fontWeight: 700,
+                        margin: '0 0 8px 0',
+                        color: 'var(--color-text)',
+                      }}
+                    >
+                      بيستهدف إيه
+                    </h3>
+                    {exercise.target && (
+                      <p
                         style={{
-                          fontSize: '15px',
-                          fontWeight: 700,
                           margin: '0 0 8px 0',
+                          fontSize: '14px',
+                          lineHeight: 1.6,
                           color: 'var(--color-text)',
                         }}
                       >
-                        بيستهدف إيه
-                      </h3>
-                      {exercise.target && (
-                        <p
+                        {exercise.target}
+                      </p>
+                    )}
+                    {exercise.targetMusclesAr &&
+                      exercise.targetMusclesAr.length > 0 && (
+                        <div
                           style={{
-                            margin: '0 0 8px 0',
-                            fontSize: '14px',
-                            lineHeight: 1.6,
-                            color: 'var(--color-text)',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '6px',
                           }}
                         >
-                          {exercise.target}
-                        </p>
+                          {exercise.targetMusclesAr.map(
+                            (m: string, i: number) => (
+                              <span
+                                key={i}
+                                style={{
+                                  fontSize: '12px',
+                                  padding: '3px 9px',
+                                  borderRadius: 'var(--radius-full)',
+                                  background: 'var(--color-surface-2)',
+                                  color: 'var(--color-text)',
+                                }}
+                              >
+                                {formatMuscleLabel(m)}
+                              </span>
+                            ),
+                          )}
+                        </div>
                       )}
-                      {exercise.targetMusclesAr &&
-                        exercise.targetMusclesAr.length > 0 && (
-                          <div
-                            style={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              gap: '6px',
-                            }}
-                          >
-                            {exercise.targetMusclesAr.map(
-                              (m: string, i: number) => (
-                                <span
-                                  key={i}
-                                  style={{
-                                    fontSize: '12px',
-                                    padding: '3px 9px',
-                                    borderRadius: 'var(--radius-full)',
-                                    background: 'var(--color-surface-2)',
-                                    color: 'var(--color-text)',
-                                  }}
-                                >
-                                  {formatMuscleLabel(m)}
-                                </span>
-                              ),
-                            )}
-                          </div>
-                        )}
-                    </Card>
-                  )}
+                  </Card>
+                )}
 
                 {/* المصدر العلمي */}
                 {(exercise.medicalSource || exercise.reference) && (
@@ -1799,9 +2063,9 @@ export function ExerciseDetailView({
                       {(exercise.medicalSource || exercise.reference || '')
                         .toLowerCase()
                         .includes('gray') ||
-                        (exercise.medicalSource || exercise.reference || '')
-                          .toLowerCase()
-                          .includes('kendall')
+                      (exercise.medicalSource || exercise.reference || '')
+                        .toLowerCase()
+                        .includes('kendall')
                         ? 'مرجع عام'
                         : 'دراسة محددة'}
                     </span>
